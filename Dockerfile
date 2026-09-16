@@ -15,7 +15,7 @@ COPY configs/server.yaml configs/server.yaml
 # Install CPU-only PyTorch first (much smaller than the default CUDA bundle),
 # then install the project which will reuse the existing torch.
 RUN pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu \
-    && pip install --no-cache-dir . \
+    && pip install --no-cache-dir ".[metrics]" \
     && mkdir -p /tmp/clockd_uploads \
     && python -c "from ultralytics import YOLO; YOLO('yolo26n.pt')" \
     && chown -R clockd:clockd /app /tmp/clockd_uploads
@@ -41,7 +41,7 @@ COPY pyproject.toml .
 COPY src/ src/
 COPY configs/server.yaml configs/server.yaml
 
-RUN pip install --no-cache-dir . \
+RUN pip install --no-cache-dir ".[metrics]" \
     && pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cu124 \
     && mkdir -p /tmp/clockd_uploads \
     && chown -R clockd:clockd /app /tmp/clockd_uploads
