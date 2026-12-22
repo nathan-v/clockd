@@ -10,6 +10,7 @@ import pytest
 import supervision as sv
 
 from clockd.config import CalibrationConfig, CameraConfig, ServerConfig, SpeedRange
+from clockd.services.detector import DetectorUnavailableError, FallbackDetector
 from clockd.services.pipeline import _check_resolution, process_video
 
 
@@ -321,3 +322,55 @@ def test_process_video_min_displacement_keeps_moving_vehicle(tmp_path):
     with patch("clockd.services.pipeline.create_detector", return_value=mock_det):
         result = process_video(video_path, camera, cfg, "mph")
     assert len(result.vehicles) == 1
+
+
+@pytest.mark.parametrize(
+    "down, backend, model, warning",
+    [
+        ([], "roboflow", "yolo26l-640", None),
+        (["roboflow"], "coralapi", "coral_edgetpu", "fell back to coralapi"),
+        (["roboflow", "coralapi"], "local", "yolo26n.pt", "fell back to local CPU inference"),
+    ],
+)
+def test_process_video_reports_backend_that_served_the_job(
+    tmp_path, caplog, down, backend, model, warning
+):
+    def stub(name):
+        if name in down:
+            det = MagicMock()
+            det.detect.side_effect = DetectorUnavailableError(f"{name} down")
+            return det
+        return _mock_detector_returning(_make_detections([], [], []))
+
+    cfg = ServerConfig(
+        upload_dir=str(tmp_path),
+        cameras_dir=str(tmp_path),
+        verbose=True,
+        detection_backend="roboflow",
+        detection_fallback=["coralapi", "local"],
+        roboflow={"model_id": "yolo26l-640"},
+        coralapi={"model": "coral_edgetpu"},
+    )
+
+    def fake_create(**kwargs):
+        assert kwargs["fallbacks"] == ["coralapi", "local"]
+        return FallbackDetector(
+            stub("roboflow"),
+            fallbacks=[(n, lambda n=n: stub(n)) for n in kwargs["fallbacks"]],
+            primary_name=kwargs["backend"],
+        )
+
+    with (
+        caplog.at_level("INFO", logger="clockd"),
+        patch("clockd.services.pipeline.create_detector", side_effect=fake_create),
+    ):
+        result = process_video(_make_test_video(tmp_path), _make_camera(), cfg, "mph")
+
+    assert result.detection_backend == backend
+    assert result.detection_model == model
+    assert result.detection_fallback is bool(down)
+    assert f"backend={backend} model={model} fallback={bool(down)}" in caplog.text
+    if warning:
+        assert any(warning in w for w in result.warnings)
+    else:
+        assert not any("fell back" in w for w in result.warnings)

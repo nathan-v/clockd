@@ -36,7 +36,8 @@ class ProcessingResult(BaseModel):
     vehicles_filtered: int = 0  # tracks excluded by min_detections or speed_range
     processing_time_s: float
     warnings: list[str] = []
-    # what actually performed detection (reflects fallback, not just config)
+    # The backend and model that actually served the job. After a fallback this
+    # is the last backend switched to, not the configured primary.
     detection_backend: str = ""
     detection_model: str = ""
     detection_fallback: bool = False

@@ -196,6 +196,14 @@ class _PrometheusMetrics:
             "Video processing duration",
             labelnames=["camera_id"],
         )
+        # Separate counter rather than new labels on the series above, which
+        # would break existing queries. backend is one of the five supported
+        # detection backends, so this tops out at a handful of series.
+        self.detection_jobs_total = Counter(
+            "clockd_detection_jobs_total",
+            "Processed videos by the detection backend that served them",
+            labelnames=["backend", "fallback"],
+        )
 
         # -- Service metrics --
         self.http_requests_total = Counter(
@@ -231,6 +239,10 @@ class _PrometheusMetrics:
         cam = result.camera_id
         self.processing_seconds.labels(camera_id=cam).observe(result.processing_time_s)
         self.vehicles_total.labels(camera_id=cam).inc(len(result.vehicles))
+        self.detection_jobs_total.labels(
+            backend=result.detection_backend or "unknown",
+            fallback=str(result.detection_fallback).lower(),
+        ).inc()
         for v in result.vehicles:
             self.speed_histogram.labels(camera_id=cam, unit=v.unit).observe(v.speed_avg)
             self.confidence_histogram.labels(camera_id=cam).observe(v.mean_detection_confidence)
