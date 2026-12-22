@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "clockd"
-version = "0.1.0"
+version = "0.1.1"
 description = "Vehicle speed estimation HTTP API from security camera footage"
 requires-python = ">=3.11"
 dependencies = [
@@ -18,7 +18,7 @@ dependencies = [
     "numpy>=1.26,<3",
     "opencv-python-headless>=4.9,<5",
     "ultralytics>=8.1,<9",
-    "supervision>=0.21,<1",
+    "supervision>=0.21,<0.31",  # 0.31 removed sv.ByteTrack
 ]
 
 [project.optional-dependencies]
