@@ -8,7 +8,7 @@ import urllib.request
 from abc import ABC, abstractmethod
 from json import dumps as json_dumps
 from json import loads as json_loads
-from typing import Callable, Optional
+from typing import Callable, Optional, Sequence
 
 import cv2
 import numpy as np
@@ -379,17 +379,18 @@ class CoralAPIDetector(Detector):
 
 
 class FallbackDetector(Detector):
-    """Wraps a remote detector, optionally falling back to local CPU inference.
+    """Wraps a remote detector with an ordered chain of fallbacks.
 
-    Policy: if the remote backend has never succeeded this job, the first
-    failure switches immediately (a down host shouldn't cost N timeouts);
-    after it has succeeded, MAX_CONSECUTIVE_FAILURES consecutive failures
-    trigger the switch. Once switched, the fallback is used for the rest of
-    the job. Without a fallback factory, failures log a warning and yield
-    empty detections (the pre-fallback behavior).
+    Policy, applied to whichever backend is active: if it has never succeeded
+    this job, the first failure switches to the next one immediately (a down
+    host shouldn't cost N timeouts); after it has succeeded,
+    MAX_CONSECUTIVE_FAILURES consecutive failures trigger the switch. The
+    frame that triggered the switch is retried on the next backend. Switches
+    only move forward and last for the rest of the job. When the chain is
+    exhausted, failures log a warning and yield empty detections.
 
-    The fallback detector is built lazily — LocalDetector loads YOLO weights
-    in __init__, which healthy remote jobs must not pay for.
+    Fallbacks are (name, factory) pairs built only when reached: LocalDetector
+    loads YOLO weights in __init__, which healthy remote jobs must not pay for.
     """
 
     MAX_CONSECUTIVE_FAILURES = 3
@@ -397,44 +398,57 @@ class FallbackDetector(Detector):
     def __init__(
         self,
         primary: Detector,
-        fallback_factory: Optional[Callable[[], Detector]] = None,
+        fallbacks: Sequence[tuple[str, Callable[[], Detector]]] = (),
+        primary_name: str = "primary",
     ) -> None:
         self._primary = primary
-        self._fallback_factory = fallback_factory
-        self._fallback: Optional[Detector] = None
+        self._active = primary
+        self._remaining = list(fallbacks)
         self._consecutive_failures = 0
         self._ever_succeeded = False
+        self.active_backend = primary_name
         self.using_fallback = False
         self.fallback_reason: Optional[str] = None
 
     def detect(self, frame: np.ndarray) -> sv.Detections:
-        if self.using_fallback:
-            assert self._fallback is not None
-            return self._fallback.detect(frame)
-        try:
-            detections = self._primary.detect(frame)
-        except DetectorUnavailableError as exc:
-            self._consecutive_failures += 1
-            should_switch = self._fallback_factory is not None and (
-                not self._ever_succeeded
-                or self._consecutive_failures >= self.MAX_CONSECUTIVE_FAILURES
-            )
-            if should_switch:
-                logger.warning(
-                    "Remote detection backend unavailable (%s); "
-                    "falling back to local CPU inference for the rest of this job",
-                    exc,
+        while True:
+            try:
+                detections = self._active.detect(frame)
+            except DetectorUnavailableError as exc:
+                self._consecutive_failures += 1
+                should_switch = self._remaining and (
+                    not self._ever_succeeded
+                    or self._consecutive_failures >= self.MAX_CONSECUTIVE_FAILURES
                 )
-                assert self._fallback_factory is not None
-                self._fallback = self._fallback_factory()
-                self.using_fallback = True
-                self.fallback_reason = str(exc)
-                return self._fallback.detect(frame)
-            logger.warning("Detection failed (%s); returning empty detections", exc)
-            return sv.Detections.empty()
+                if not should_switch:
+                    logger.warning("Detection failed (%s); returning empty detections", exc)
+                    return sv.Detections.empty()
+                self._switch(exc)
+                continue
+            self._consecutive_failures = 0
+            self._ever_succeeded = True
+            return detections
+
+    def _switch(self, exc: DetectorUnavailableError) -> None:
+        name, factory = self._remaining.pop(0)
+        logger.warning(
+            "Remote detection backend %s unavailable (%s); "
+            "falling back to %s for the rest of this job",
+            self.active_backend,
+            exc,
+            describe_backend(name),
+        )
+        self._active = factory()
+        self.active_backend = name
         self._consecutive_failures = 0
-        self._ever_succeeded = True
-        return detections
+        self._ever_succeeded = False
+        self.using_fallback = True
+        self.fallback_reason = str(exc)
+
+
+def describe_backend(name: str) -> str:
+    """Backend name for log lines and warnings."""
+    return "local CPU inference" if name == "local" else name
 
 
 def create_detector(
@@ -454,8 +468,20 @@ def create_detector(
     coralapi_model: Optional[str] = None,
     coralapi_timeout: int = 30,
     coralapi_resize_max_px: Optional[int] = None,
-    fallback: str = "none",
+    fallbacks: Sequence[str] = (),
 ) -> Detector:
+    def make_local() -> Detector:
+        return LocalDetector(model_name=model_name, confidence=confidence)
+
+    def make_coralapi() -> Detector:
+        return CoralAPIDetector(
+            url=coralapi_url or "http://localhost:8000",
+            model=coralapi_model or "ssd_mobilenet_v2_coco_quant_postprocess_edgetpu",
+            confidence=confidence,
+            timeout=coralapi_timeout,
+            resize_max_px=coralapi_resize_max_px,
+        )
+
     remote: Optional[Detector] = None
     if backend == "codeproject_ai":
         remote = CodeProjectAIDetector(
@@ -479,18 +505,12 @@ def create_detector(
             timeout=localai_timeout,
         )
     elif backend == "coralapi":
-        remote = CoralAPIDetector(
-            url=coralapi_url or "http://localhost:8000",
-            model=coralapi_model or "ssd_mobilenet_v2_coco_quant_postprocess_edgetpu",
-            confidence=confidence,
-            timeout=coralapi_timeout,
-            resize_max_px=coralapi_resize_max_px,
-        )
+        remote = make_coralapi()
     if remote is None:
-        return LocalDetector(model_name=model_name, confidence=confidence)
-    factory = (
-        (lambda: LocalDetector(model_name=model_name, confidence=confidence))
-        if fallback == "local"
-        else None
+        return make_local()
+    factories = {"coralapi": make_coralapi, "local": make_local}
+    return FallbackDetector(
+        remote,
+        fallbacks=[(name, factories[name]) for name in fallbacks],
+        primary_name=backend,
     )
-    return FallbackDetector(remote, fallback_factory=factory)

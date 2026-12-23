@@ -11,7 +11,7 @@ import supervision as sv
 
 from clockd.config import CameraConfig, ServerConfig
 from clockd.models import ProcessingResult, VehicleResult
-from clockd.services.detector import FallbackDetector, create_detector
+from clockd.services.detector import FallbackDetector, create_detector, describe_backend
 from clockd.services.view_transformer import ViewTransformer
 from clockd.utils.units import convert_speed, mph_to_ms
 from clockd.utils.video import MAX_FRAMES, validate_video
@@ -50,6 +50,19 @@ def _check_resolution(cap: cv2.VideoCapture, camera: CameraConfig) -> Optional[s
             f"expected {expected_w}x{expected_h} — calibration may be inaccurate"
         )
     return None
+
+
+def _detection_model(backend: str, server_cfg: ServerConfig, local_model: str) -> str:
+    """Model name the given backend runs, for reporting."""
+    if backend == "roboflow":
+        return server_cfg.roboflow.model_id
+    if backend == "localai":
+        return server_cfg.localai.model
+    if backend == "coralapi":
+        return server_cfg.coralapi.model
+    if backend == "codeproject_ai":
+        return "server-default"
+    return local_model
 
 
 def process_video(
@@ -96,20 +109,8 @@ def process_video(
         coralapi_model=server_cfg.coralapi.model,
         coralapi_timeout=server_cfg.coralapi.timeout,
         coralapi_resize_max_px=server_cfg.coralapi.resize_max_px,
-        fallback=server_cfg.detection_fallback,
+        fallbacks=server_cfg.fallback_chain,
     )
-
-    detection_backend = server_cfg.detection_backend
-    if detection_backend == "roboflow":
-        detection_model = server_cfg.roboflow.model_id
-    elif detection_backend == "localai":
-        detection_model = server_cfg.localai.model
-    elif detection_backend == "coralapi":
-        detection_model = server_cfg.coralapi.model
-    elif detection_backend == "codeproject_ai":
-        detection_model = "server-default"
-    else:
-        detection_model = model_name
 
     if verbose:
         logger.info(
@@ -289,13 +290,28 @@ def process_video(
 
     processing_time = round(time.time() - t0, 2)
 
+    # Report the backend that ended up serving the job, not just the config
+    detection_backend = server_cfg.detection_backend
+    fallback_used = isinstance(detector, FallbackDetector) and detector.using_fallback
+    if fallback_used:
+        detection_backend = detector.active_backend
+        warnings.append(
+            "Remote detection backend unavailable; "
+            f"fell back to {describe_backend(detection_backend)}"
+        )
+    detection_model = _detection_model(detection_backend, server_cfg, model_name)
+
     if verbose:
         logger.info(
-            "Processing complete: camera=%s vehicles=%d filtered=%d time=%.2fs",
+            "Processing complete: camera=%s vehicles=%d filtered=%d time=%.2fs "
+            "backend=%s model=%s fallback=%s",
             camera.camera_id,
             len(vehicles),
             filtered_count,
             processing_time,
+            detection_backend,
+            detection_model,
+            fallback_used,
         )
         for v in vehicles:
             logger.info(
@@ -311,12 +327,6 @@ def process_video(
                 v.first_seen_frame,
                 v.last_seen_frame,
             )
-
-    fallback_used = isinstance(detector, FallbackDetector) and detector.using_fallback
-    if fallback_used:
-        detection_backend = "local"
-        detection_model = model_name
-        warnings.append("Remote detection backend unavailable; fell back to local CPU inference")
 
     return ProcessingResult(
         camera_id=camera.camera_id,

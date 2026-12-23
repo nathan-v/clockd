@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Union
 
 import re
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
@@ -237,6 +237,10 @@ class MetricsConfig(BaseModel):
     influxdb_v2: InfluxDBv2Config = InfluxDBv2Config()
 
 
+# Backends that can appear in detection_fallback.
+FALLBACK_BACKENDS = ("coralapi", "local")
+
+
 class ServerConfig(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="CLOCKD_", env_nested_delimiter="__")
 
@@ -264,17 +268,38 @@ class ServerConfig(BaseSettings):
     port: int = 8000
     verbose: bool = False  # enable detailed logging of processing results
     detection_backend: str = "local"  # "local", "roboflow", "localai", "codeproject_ai", "coralapi"
-    # "local": if a remote detection_backend is unreachable, fall back to
-    # local CPU inference (using `model`) for the rest of the job. "none":
-    # unreachable backends yield empty detections (logged) as before.
-    detection_fallback: str = "none"
+    # Backends to try, in order, when a remote detection_backend is
+    # unreachable, e.g. ["coralapi", "local"]. A single name is shorthand for
+    # a one-item list. "none": unreachable backends yield empty detections
+    # (logged). The str half of the union is also what lets
+    # CLOCKD_DETECTION_FALLBACK=local parse; a bare list type demands JSON.
+    detection_fallback: Union[str, list[str]] = "none"
 
-    @field_validator("detection_fallback")
-    @classmethod
-    def _validate_detection_fallback(cls, v: str) -> str:
-        if v not in ("none", "local"):
-            raise ValueError("detection_fallback must be 'none' or 'local'")
-        return v
+    @property
+    def fallback_chain(self) -> list[str]:
+        """detection_fallback as an ordered list; empty when disabled."""
+        if isinstance(self.detection_fallback, str):
+            return [] if self.detection_fallback == "none" else [self.detection_fallback]
+        return list(self.detection_fallback)
+
+    @model_validator(mode="after")
+    def _validate_detection_fallback(self) -> ServerConfig:
+        chain = self.fallback_chain
+        for name in chain:
+            if name not in FALLBACK_BACKENDS:
+                raise ValueError(
+                    "detection_fallback must be 'none' or built from: "
+                    f"{', '.join(FALLBACK_BACKENDS)} (got {name!r})"
+                )
+        if len(set(chain)) != len(chain):
+            raise ValueError(f"detection_fallback has duplicate entries: {chain}")
+        # The plain string "local" with a local primary predates the list form
+        # and has always been accepted (and ignored), so it stays valid.
+        if self.detection_backend in chain and self.detection_fallback != "local":
+            raise ValueError(
+                f"detection_fallback cannot include the primary backend {self.detection_backend!r}"
+            )
+        return self
 
     model: str = "yolo26n.pt"  # validated at startup, must be in ALLOWED_MODELS
 

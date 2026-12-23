@@ -238,7 +238,7 @@ Server settings in `configs/server.yaml` or via `CLOCKD_` environment variables:
 | `host` | `0.0.0.0` | Bind address |
 | `port` | `8000` | Bind port |
 | `detection_backend` | `local` | `"local"`, `"roboflow"`, `"localai"`, `"codeproject_ai"`, or `"coralapi"` |
-| `detection_fallback` | `none` | `"local"` to fall back to local CPU inference when a remote backend is unreachable |
+| `detection_fallback` | `none` | Backends to try, in order, when a remote backend is unreachable: `"coralapi"`, `"local"`, or a list of both. See [Detection Fallback](#detection-fallback) |
 | `model` | `yolo26n.pt` | Default YOLO model (local backend only) |
 | `confidence` | `0.3` | Detection confidence threshold |
 | `default_unit` | `mph` | Speed unit (`mph` or `kmh`) |
@@ -347,6 +347,42 @@ coralapi:
 ```
 
 Start the server (Coral Edge TPU required): see the [coralapi quickstart](https://github.com/nathan-v/coralapi#quickstart-docker).
+
+##### Detection Fallback
+
+When a remote backend is unreachable, Clockd can move down a list of fallbacks. This tries a Coral Edge TPU first, then local CPU inference:
+
+```yaml
+detection_backend: "roboflow"
+detection_fallback: ["coralapi", "local"]
+
+roboflow:
+  url: "http://your-gpu-server:9001"
+
+coralapi:
+  url: "http://your-coral-host:8000"
+```
+
+- Valid entries are `coralapi` and `local`. A single name (`detection_fallback: "local"`) is the same as a one-item list, and `"none"` turns fallback off. As an environment variable, use JSON: `CLOCKD_DETECTION_FALLBACK='["coralapi", "local"]'`.
+- A `coralapi` fallback uses the same `coralapi:` block as the primary backend. `local` uses `model` and `model_override`.
+- A backend that has not answered yet in a job is dropped on its first failure. One that was working is dropped after 3 failures in a row. The switch lasts for the rest of the job; the next job starts from the primary again.
+- If the last backend in the list also fails, frames get empty detections and a warning is logged.
+- Put `local` last. It has no server to lose, so nothing after it is ever tried.
+- Clockd refuses to start if the list has an unknown name, a duplicate, or the primary backend in it.
+
+Each job result reports what served it in `detection_backend`, `detection_model` and `detection_fallback`. InfluxDB points carry the same values as tags, and Prometheus counts jobs in `clockd_detection_jobs_total{backend, fallback}`.
+
+##### HTTPS and Private CAs
+
+Backend URLs can be `https://`. Certificates are always verified. To trust a private CA, mount its PEM file and point the standard `SSL_CERT_FILE` environment variable at it:
+
+```
+SSL_CERT_FILE=/etc/clockd/ca/ca.crt
+```
+
+`SSL_CERT_FILE` replaces the default CA bundle file rather than adding to it. If Clockd also needs to reach hosts with public certificates, use a file with both the public bundle and your CA. It is read once per process, so restart Clockd after changing the file.
+
+A certificate that fails verification counts as an unreachable backend, so Clockd moves to the next fallback. Look for `CERTIFICATE_VERIFY_FAILED` in the logs if a healthy server is never used.
 
 ## Event Sources (NVR Integration)
 

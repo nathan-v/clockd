@@ -54,6 +54,25 @@ def test_prometheus_record():
     assert prom.vehicles_total._metrics
 
 
+def test_prometheus_counts_jobs_by_serving_backend():
+    from prometheus_client import REGISTRY
+
+    svc = _fresh_metrics()
+
+    def value(backend, fallback):
+        labels = {"backend": backend, "fallback": fallback}
+        return REGISTRY.get_sample_value("clockd_detection_jobs_total", labels) or 0
+
+    before = value("coralapi", "true"), value("unknown", "false")
+    result = _make_result()
+    svc.record(result)  # no backend recorded
+    result.detection_backend = "coralapi"
+    result.detection_fallback = True
+    svc.record(result)
+
+    assert (value("coralapi", "true"), value("unknown", "false")) == (before[0] + 1, before[1] + 1)
+
+
 def test_record_request():
     svc = _fresh_metrics()
     svc.record_request("GET", "/health", 200, 0.05)

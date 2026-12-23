@@ -7,11 +7,13 @@
 host: "0.0.0.0"
 port: 8000
 verbose: false
-detection_backend: "local"  # "local", "roboflow", "localai", or "codeproject_ai"
-# Optional: fall back to local CPU inference (using `model`) when a remote
-# detection backend is unreachable. "none" (default) keeps the old behavior
-# of logging and yielding empty detections.
-# detection_fallback: "local"
+detection_backend: "local"  # "local", "roboflow", "localai", "codeproject_ai", or "coralapi"
+# Optional: backends to try, in order, when a remote detection backend is
+# unreachable. Valid entries are "coralapi" (uses the coralapi block below) and
+# "local" (CPU inference using `model`). A single name works too:
+# detection_fallback: "local". The default, "none", logs the failure and yields
+# empty detections.
+# detection_fallback: ["coralapi", "local"]
 model: "yolo26n.pt"
 confidence: 0.3
 default_unit: "mph"
